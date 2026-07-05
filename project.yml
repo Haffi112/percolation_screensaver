@@ -1,0 +1,46 @@
+name: Percolation
+options:
+  bundleIdPrefix: is.haffi
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+packages:
+  PercolationCore:
+    path: PercolationCore
+targets:
+  Percolation:
+    type: bundle
+    platform: macOS
+    sources: [Saver]
+    dependencies:
+      - package: PercolationCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.haffi.Percolation
+        PRODUCT_NAME: Percolation
+        WRAPPER_EXTENSION: saver
+        INFOPLIST_FILE: Config/SaverInfo.plist
+  PercolationPreview:
+    type: application
+    platform: macOS
+    sources: [Saver, PreviewApp]
+    dependencies:
+      - package: PercolationCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.haffi.PercolationPreview
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Percolation:
+    build:
+      targets:
+        Percolation: all
+  PercolationPreview:
+    build:
+      targets:
+        PercolationPreview: all
