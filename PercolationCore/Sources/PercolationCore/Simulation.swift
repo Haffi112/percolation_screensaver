@@ -1,0 +1,91 @@
+import Foundation
+
+public enum NodeState: Equatable, Sendable {
+    case resting, active, refractory
+}
+
+/// Reference type on purpose: messages hold their endpoints, mirroring the
+/// blog's JS object graph.
+public final class Node {
+    public var x: Double, y: Double
+    public var hx: Double, hy: Double   // home anchor for the weak spring
+    public var vx: Double, vy: Double
+    public let r: Double
+    public var state: NodeState = .resting
+    public var stateT: Double = 0       // sim-time of last state change
+    public var pot: Int = 0             // messages collected toward K
+    public var potT: Double = 0
+    public var refrMs: Double
+
+    init(x: Double, y: Double, vx: Double, vy: Double, r: Double, refrMs: Double) {
+        self.x = x; self.y = y; self.hx = x; self.hy = y
+        self.vx = vx; self.vy = vy
+        self.r = r; self.refrMs = refrMs
+    }
+}
+
+public final class Message {
+    public let a: Node, b: Node
+    public let start: Double
+    public let dur: Double
+    public let gen: Int
+    init(a: Node, b: Node, start: Double, dur: Double, gen: Int) {
+        self.a = a; self.b = b; self.start = start; self.dur = dur; self.gen = gen
+    }
+    public func progress(at now: Double) -> Double {
+        dur > 0 ? min(1, (now - start) / dur) : 1
+    }
+}
+
+public final class PercolationSim {
+    public var config: SimConfig
+    public internal(set) var nodes: [Node] = []
+    public internal(set) var msgs: [Message] = []
+    public private(set) var now: Double = 0       // sim-time, ms
+    public private(set) var width: Double = 0
+    public private(set) var height: Double = 0
+    var rng: SplitMix64
+    var nextAmbient: Double = 0                   // tests set this to .infinity
+
+    public init(config: SimConfig = SimConfig(), seed: UInt64 = .random(in: .min ... .max)) {
+        self.config = config
+        self.rng = SplitMix64(seed: seed)
+    }
+
+    func rand(_ a: Double, _ b: Double) -> Double {
+        a + Double.random(in: 0..<1, using: &rng) * (b - a)
+    }
+
+    public func reset(width: Double, height: Double) {
+        self.width = width
+        self.height = height
+        let raw = Int(width * height / config.pixelsPerNode)
+        let count = min(800, max(40, raw))
+        nodes = (0..<count).map { _ in
+            Node(x: rand(0, width), y: rand(0, height),
+                 vx: rand(-config.drift, config.drift),
+                 vy: rand(-config.drift, config.drift),
+                 r: rand(1.1, 2.4),
+                 refrMs: config.refractoryMeanMs * rand(0.8, 1.2))
+        }
+        msgs = []
+        now = 0
+        nextAmbient = 0
+    }
+
+    /// Advance by wall-clock milliseconds; `speed` scales sim time.
+    /// dt capped at 50ms like the blog, so a paused/hidden frame doesn't jump.
+    public func advance(realDtMs: Double) {
+        let dt = min(50, realDtMs) * config.speed
+        now += dt
+        step(dt: dt)
+    }
+
+    public func fire(_ n: Node, from: Node? = nil, gen: Int = 0) {
+        // Task 4
+    }
+
+    func step(dt: Double) {
+        // Tasks 5–6
+    }
+}

@@ -1,3 +1,4 @@
+/// Components are gamma-encoded sRGB in 0...1.
 public struct RGBA: Equatable, Sendable {
     public let r: Double, g: Double, b: Double, a: Double
     public init(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) {
