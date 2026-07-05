@@ -39,3 +39,60 @@ func testNode(_ x: Double, _ y: Double, refrMs: Double = 3000) -> Node {
     sim.reset(width: 1000, height: 900)
     #expect(sim.nodes.allSatisfy { $0.refrMs >= 4000 && $0.refrMs <= 6000 })
 }
+
+@Test func fireActivatesAndTargetsNearestRestedNeighbours() {
+    let sim = makeSim()
+    sim.nextAmbient = .infinity
+    let hub = testNode(0, 0)
+    let near = [testNode(10, 0), testNode(0, 20), testNode(-30, 0), testNode(0, -40)]
+    let fifth = testNode(60, 60)         // 5th nearest — beyond fanout of 4
+    let far = testNode(500, 0)           // beyond linkDist
+    let busy = testNode(5, 5)            // nearest of all, but refractory
+    busy.state = .refractory
+    sim.nodes = [hub, fifth, far, busy] + near
+
+    sim.fire(hub)
+
+    #expect(hub.state == .active)
+    #expect(hub.pot == 0)
+    #expect(sim.msgs.count == 4)
+    #expect(Set(sim.msgs.map { ObjectIdentifier($0.b) }) ==
+            Set(near.map(ObjectIdentifier.init)))
+    #expect(sim.msgs.allSatisfy { $0.gen == 1 && $0.a === hub })
+    // constant mode: duration = distance / msgSpeed
+    let m = sim.msgs.first { $0.b === near[0] }!
+    #expect(abs(m.dur - 10 / sim.config.msgSpeed) < 0.001)
+}
+
+@Test func fireExcludesSenderAndRespectsMaxGen() {
+    let sim = makeSim()
+    sim.nextAmbient = .infinity
+    let a = testNode(0, 0), b = testNode(10, 0), c = testNode(20, 0)
+    sim.nodes = [a, b, c]
+
+    sim.fire(b, from: a, gen: 3)
+    #expect(sim.msgs.count == 1)         // only c; a is excluded as sender
+    #expect(sim.msgs[0].b === c)
+    #expect(sim.msgs[0].gen == 4)
+
+    sim.msgs = []
+    sim.fire(c, gen: sim.config.maxGen)  // wave has run its course
+    #expect(c.state == .active)
+    #expect(sim.msgs.isEmpty)
+}
+
+@Test func randomModeDurationsAreClampedExponential() {
+    let sim = makeSim { $0.messageSpeedMode = .random }
+    sim.nextAmbient = .infinity
+    var mults: [Double] = []
+    for _ in 0..<200 {
+        let a = testNode(0, 0), b = testNode(100, 0)
+        sim.nodes = [a, b]
+        sim.msgs = []
+        sim.fire(a)
+        let base = 100 / sim.config.msgSpeed
+        mults.append(sim.msgs[0].dur / base)
+    }
+    #expect(mults.allSatisfy { $0 >= 0.15 && $0 <= 4.0 })
+    #expect(Set(mults.map { ($0 * 1000).rounded() }).count > 100)  // actually random
+}

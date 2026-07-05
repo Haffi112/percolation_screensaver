@@ -81,8 +81,38 @@ public final class PercolationSim {
         step(dt: dt)
     }
 
+    /// Fire a node: glow, then send messages to its nearest RESTED
+    /// neighbours (excluding whoever delivered the triggering message).
     public func fire(_ n: Node, from: Node? = nil, gen: Int = 0) {
-        // Task 4
+        n.state = .active
+        n.stateT = now
+        n.pot = 0
+        guard gen < config.maxGen else { return }  // wave has run its course
+
+        let maxD2 = config.linkDist * config.linkDist
+        var targets: [(node: Node, d2: Double)] = []
+        for m in nodes where m !== n && m !== from && m.state == .resting {
+            let dx = m.x - n.x, dy = m.y - n.y
+            let d2 = dx * dx + dy * dy
+            if d2 < maxD2 { targets.append((m, d2)) }
+        }
+        targets.sort { $0.d2 < $1.d2 }
+
+        let maxMsgs = max(260, nodes.count * 2)    // cap scales with big displays
+        for (m, d2) in targets.prefix(config.fanout) {
+            guard msgs.count < maxMsgs else { break }
+            let base = d2.squareRoot() / config.msgSpeed
+            let mult: Double
+            switch config.messageSpeedMode {
+            case .constant:
+                mult = 1
+            case .random:
+                // Exponential(1) via inverse CDF; clamped so messages are
+                // never instantaneous and stragglers don't linger forever.
+                mult = min(4.0, max(0.15, -log(1 - rand(0, 1))))
+            }
+            msgs.append(Message(a: n, b: m, start: now, dur: base * mult, gen: gen + 1))
+        }
     }
 
     func step(dt: Double) {
