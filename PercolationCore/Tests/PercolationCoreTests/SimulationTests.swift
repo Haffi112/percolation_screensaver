@@ -184,6 +184,21 @@ func run(_ sim: PercolationSim, ms: Double) {
     #expect(!sim.msgs.isEmpty)
 }
 
+@Test func displayScaleKeepsVisualDensityConstant() {
+    let sim = makeSim { $0.displayScale = 2.0 }
+    sim.reset(width: 2000, height: 1800)          // 4× the area of 1000×900...
+    #expect(sim.nodes.count == 200)               // ...but same count as scale-1 1000×900
+    #expect(sim.nodes.allSatisfy { $0.r >= 2.2 && $0.r <= 4.8 })
+    #expect(sim.config.scaledLinkDist == 300)
+
+    // Messages reach the scaled link distance.
+    sim.nextAmbient = .infinity
+    let a = testNode(0, 0), b = testNode(250, 0)  // beyond 150, within 300
+    sim.nodes = [a, b]
+    sim.fire(a)
+    #expect(sim.msgs.count == 1)
+}
+
 @Test func ambientSeedingHappensDuringAdvance() {
     let sim = makeSim()                   // nextAmbient starts at 0
     sim.reset(width: 1000, height: 900)

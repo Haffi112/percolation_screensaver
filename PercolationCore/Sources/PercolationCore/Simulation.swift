@@ -59,13 +59,13 @@ public final class PercolationSim {
     public func reset(width: Double, height: Double) {
         self.width = width
         self.height = height
-        let raw = Int(width * height / config.pixelsPerNode)
+        let raw = Int(width * height / (config.pixelsPerNode * config.displayScale * config.displayScale))
         let count = min(800, max(40, raw))
         nodes = (0..<count).map { _ in
             Node(x: rand(0, width), y: rand(0, height),
                  vx: rand(-config.drift, config.drift),
                  vy: rand(-config.drift, config.drift),
-                 r: rand(1.1, 2.4),
+                 r: rand(1.1, 2.4) * config.displayScale,
                  refrMs: config.refractoryMeanMs * rand(0.8, 1.2))
         }
         msgs = []
@@ -89,7 +89,7 @@ public final class PercolationSim {
         n.pot = 0
         guard gen < config.maxGen else { return }  // wave has run its course
 
-        let maxD2 = config.linkDist * config.linkDist
+        let maxD2 = config.scaledLinkDist * config.scaledLinkDist
         var targets: [(node: Node, d2: Double)] = []
         for m in nodes where m !== n && m !== from && m.state == .resting {
             let dx = m.x - n.x, dy = m.y - n.y
@@ -143,7 +143,7 @@ public final class PercolationSim {
         // deliver AFTER msgs is reassigned, so cascade messages spawned by
         // fire() land in the new array instead of being discarded.
         var arrivals: [Message] = []
-        let dropD2 = (config.linkDist * 1.35) * (config.linkDist * 1.35)
+        let dropD2 = (config.scaledLinkDist * 1.35) * (config.scaledLinkDist * 1.35)
         msgs = msgs.filter { p in
             if now - p.start >= p.dur {
                 arrivals.append(p)
@@ -178,7 +178,7 @@ public final class PercolationSim {
         guard let seed = rested.randomElement(using: &rng) else { return }
         fire(seed)
         var best: Node?
-        var bestD2 = config.linkDist * config.linkDist
+        var bestD2 = config.scaledLinkDist * config.scaledLinkDist
         for m in rested where m !== seed {
             let dx = m.x - seed.x, dy = m.y - seed.y
             let d2 = dx * dx + dy * dy
