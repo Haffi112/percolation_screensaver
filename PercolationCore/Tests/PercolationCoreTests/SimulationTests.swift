@@ -171,3 +171,25 @@ func run(_ sim: PercolationSim, ms: Double) {
     sim.advance(realDtMs: 100)            // capped at 50 real ms → 100 sim ms
     #expect(sim.now == 120)
 }
+
+@Test func seedWaveFiresTwoAdjacentNodesAtFullDepth() {
+    let sim = makeSim()
+    sim.nextAmbient = .infinity
+    // A cluster: whichever seed is picked, its nearest rested neighbour is in range.
+    sim.nodes = [testNode(0, 0), testNode(30, 0), testNode(0, 30), testNode(30, 30)]
+    sim.seedWave()
+    #expect(sim.nodes.filter { $0.state == .active }.count == 2)
+    // Full cascade depth: seeds fire at gen 0, so their messages carry gen 1.
+    #expect(sim.msgs.allSatisfy { $0.gen == 1 })
+    #expect(!sim.msgs.isEmpty)
+}
+
+@Test func ambientSeedingHappensDuringAdvance() {
+    let sim = makeSim()                   // nextAmbient starts at 0
+    sim.reset(width: 1000, height: 900)
+    sim.advance(realDtMs: 16.7)           // first step seeds immediately
+    #expect(sim.nodes.contains { $0.state == .active })
+    #expect(sim.nextAmbient > sim.now)    // rescheduled within 0.65–1.35 × mean
+    let mean = sim.config.waveMeanSeconds * 1000
+    #expect(sim.nextAmbient - sim.now <= 1.35 * mean + 1)
+}

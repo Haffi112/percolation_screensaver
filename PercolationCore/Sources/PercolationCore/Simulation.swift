@@ -168,7 +168,22 @@ public final class PercolationSim {
         }
     }
 
+    /// Ambient activity, promoted from the blog for unattended display:
+    /// fire a random rested node plus its nearest rested neighbour at FULL
+    /// cascade depth (the blog throttles ambient waves to ~3 hops; with no
+    /// pointer to trigger big cascades, ambient waves are the show).
+    /// Two adjacent seeds give shared neighbours a chance to reach K=2.
     public func seedWave() {
-        // Task 6
+        let rested = nodes.filter { $0.state == .resting }
+        guard let seed = rested.randomElement(using: &rng) else { return }
+        fire(seed)
+        var best: Node?
+        var bestD2 = config.linkDist * config.linkDist
+        for m in rested where m !== seed {
+            let dx = m.x - seed.x, dy = m.y - seed.y
+            let d2 = dx * dx + dy * dy
+            if d2 < bestD2 { best = m; bestD2 = d2 }
+        }
+        if let best { fire(best) }
     }
 }
