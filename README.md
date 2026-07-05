@@ -13,7 +13,7 @@ A native macOS screensaver running a bootstrap-percolation "knowledge graph" ani
 | Target | What it does |
 |---|---|
 | `make test` | Run the simulation unit tests |
-| `make preview` | Build and open the dev app (it prints frame-time stats; run the binary in `build/Build/Products/Release/` directly to see them — `open` detaches stdout) |
+| `make preview` | Build and open the dev app (frame-pacing stats: `log stream --predicate 'subsystem == "is.haffi.Percolation"'`) |
 | `make install` | Build Release, copy to `~/Library/Screen Savers`, reload legacyScreenSaver |
 | `make clean` | Remove build output and the generated Xcode project |
 

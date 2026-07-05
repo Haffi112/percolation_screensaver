@@ -1,11 +1,25 @@
 import ScreenSaver
 import PercolationCore
+import os
+
+/// CADisplayLink retains its target; this proxy breaks the view→link→view cycle.
+private final class DisplayLinkProxy: NSObject {
+    weak var view: PercolationView?
+    init(view: PercolationView) { self.view = view }
+    @objc func tick(_ sender: Any?) { view?.stepFrame() }
+}
 
 @objc(PercolationView)
 public final class PercolationView: ScreenSaverView {
     private var sim: PercolationSim
     private var theme: Theme
     private var lastFrame: CFTimeInterval = 0
+
+    /// CADisplayLink, stored as AnyObject because the class is macOS 14+.
+    private var displayLinkDriver: AnyObject?
+    private var frameDts: [Double] = []
+    private var frameWork: [Double] = []
+    private static let frameLogger = Logger(subsystem: "is.haffi.Percolation", category: "frame")
 
     public override init?(frame: NSRect, isPreview: Bool) {
         let settings = Settings.load()
@@ -37,6 +51,32 @@ public final class PercolationView: ScreenSaverView {
         super.startAnimation()
         reloadSettings()
         lastFrame = 0
+        // The host's NSTimer isn't vsync-aligned and reads as judder; on
+        // macOS 14+ drive frames from a display link instead and let
+        // animateOneFrame become a no-op.
+        if #available(macOS 14.0, *), displayLinkDriver == nil {
+            let proxy = DisplayLinkProxy(view: self)
+            let link = displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLinkDriver = link
+        }
+    }
+
+    public override func stopAnimation() {
+        invalidateDisplayLink()
+        super.stopAnimation()
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { invalidateDisplayLink() }
+    }
+
+    private func invalidateDisplayLink() {
+        if #available(macOS 14.0, *) {
+            (displayLinkDriver as? CADisplayLink)?.invalidate()
+        }
+        displayLinkDriver = nil
     }
 
     public override func viewDidChangeBackingProperties() {
@@ -62,14 +102,38 @@ public final class PercolationView: ScreenSaverView {
     }
 
     public override func animateOneFrame() {
-        let t = CACurrentMediaTime()
-        let dtMs = lastFrame == 0 ? 16.7 : (t - lastFrame) * 1000
-        lastFrame = t
+        guard displayLinkDriver == nil else { return }   // display link drives frames
+        stepFrame()
+    }
+
+    fileprivate func stepFrame() {
+        let start = CACurrentMediaTime()
+        let dtMs = lastFrame == 0 ? 16.7 : (start - lastFrame) * 1000
+        lastFrame = start
         if sim.width != bounds.width || sim.height != bounds.height {
             reloadSettings()   // resize recomputes displayScale too
         }
         sim.advance(realDtMs: dtMs)
         setNeedsDisplay(bounds)
+        displayIfNeeded()   // draw now so the work figure includes rendering
+        recordFrame(dtMs: dtMs, workMs: (CACurrentMediaTime() - start) * 1000)
+    }
+
+    /// Pacing stats every ~10s to unified logging:
+    ///   log stream --predicate 'subsystem == "is.haffi.Percolation"'
+    private func recordFrame(dtMs: Double, workMs: Double) {
+        frameDts.append(dtMs)
+        frameWork.append(workMs)
+        guard frameDts.count >= 600 else { return }
+        func pct(_ xs: [Double], _ p: Double) -> Double {
+            let s = xs.sorted()
+            return s[min(s.count - 1, Int(Double(s.count) * p))]
+        }
+        let dt50 = pct(frameDts, 0.5), dt95 = pct(frameDts, 0.95)
+        let w50 = pct(frameWork, 0.5), w95 = pct(frameWork, 0.95)
+        Self.frameLogger.log("frame dt p50 \(dt50, format: .fixed(precision: 1))ms p95 \(dt95, format: .fixed(precision: 1))ms | work p50 \(w50, format: .fixed(precision: 1))ms p95 \(w95, format: .fixed(precision: 1))ms")
+        frameDts.removeAll()
+        frameWork.removeAll()
     }
 
     public override func draw(_ rect: NSRect) {
