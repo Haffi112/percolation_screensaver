@@ -38,3 +38,7 @@ Settings are read when the saver starts, so changes apply the next time it runs.
 - `Saver/` — ScreenSaverView, rendering, and the configuration sheet
 - `PreviewApp/` — dev harness
 - `project.yml` — XcodeGen project definition
+
+## Acknowledgments
+
+Developed with assistance from Claude Code.
