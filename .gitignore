@@ -1,0 +1,4 @@
+build/
+Percolation.xcodeproj/
+PercolationCore/.build/
+.DS_Store
