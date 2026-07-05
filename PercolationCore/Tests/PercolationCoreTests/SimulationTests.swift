@@ -199,6 +199,22 @@ func run(_ sim: PercolationSim, ms: Double) {
     #expect(sim.msgs.count == 1)
 }
 
+@Test func messageDurationIsInvariantUnderDisplayScale() {
+    let sim1 = makeSim()
+    sim1.nextAmbient = .infinity
+    let a1 = testNode(0, 0), b1 = testNode(100, 0)
+    sim1.nodes = [a1, b1]
+    sim1.fire(a1)
+
+    let sim2 = makeSim { $0.displayScale = 2.0 }
+    sim2.nextAmbient = .infinity
+    let a2 = testNode(0, 0), b2 = testNode(200, 0)   // same relative position at 2× scale
+    sim2.nodes = [a2, b2]
+    sim2.fire(a2)
+
+    #expect(abs(sim1.msgs[0].dur - sim2.msgs[0].dur) < 0.001)
+}
+
 @Test func ambientSeedingHappensDuringAdvance() {
     let sim = makeSim()                   // nextAmbient starts at 0
     sim.reset(width: 1000, height: 900)

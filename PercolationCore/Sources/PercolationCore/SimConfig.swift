@@ -26,6 +26,7 @@ public struct SimConfig: Sendable {
     public var maxGen: Int = 6                   // cascade depth cap
 
     public var scaledLinkDist: Double { linkDist * displayScale }
+    public var scaledMsgSpeed: Double { msgSpeed * displayScale }
 
     public init() {}
 }

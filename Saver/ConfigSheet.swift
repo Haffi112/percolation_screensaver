@@ -21,6 +21,9 @@ final class ConfigSheetController: NSObject {
     override init() {
         window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
                          styleMask: [.titled], backing: .buffered, defer: true)
+        // Hosts (System Settings, third-party apps) may close() the sheet;
+        // without this the panel would be over-released on a second Options click.
+        window.isReleasedWhenClosed = false
         super.init()
 
         themePopup.addItems(withTitles: Themes.all.map(\.name))
@@ -40,6 +43,7 @@ final class ConfigSheetController: NSObject {
         let ok = NSButton(title: "OK", target: self, action: #selector(okPressed))
         ok.keyEquivalent = "\r"
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
+        cancel.keyEquivalent = "\u{1b}"
         let buttons = NSStackView(views: [cancel, ok])
 
         let stack = NSStackView(views: [grid, buttons])

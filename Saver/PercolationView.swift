@@ -39,10 +39,16 @@ public final class PercolationView: ScreenSaverView {
         lastFrame = 0
     }
 
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        edgeLayer = nil   // CGLayer rasterises at creation-time resolution
+    }
+
     /// Re-read defaults (the Options sheet may have changed them) and reseed.
     private func reloadSettings() {
         let settings = Settings.load()
         theme = settings.theme
+        edgeLayer = nil   // theme/settings change shouldn't blit stale edges
         var config = settings.simConfig()
         // ~1M pt² (the blog hero's scale) ⇒ 1.0. Big displays scale up to
         // keep density constant; the System Settings thumbnail scales down
@@ -60,7 +66,7 @@ public final class PercolationView: ScreenSaverView {
         let dtMs = lastFrame == 0 ? 16.7 : (t - lastFrame) * 1000
         lastFrame = t
         if sim.width != bounds.width || sim.height != bounds.height {
-            sim.reset(width: bounds.width, height: bounds.height)
+            reloadSettings()   // resize recomputes displayScale too
         }
         sim.advance(realDtMs: dtMs)
         setNeedsDisplay(bounds)
@@ -132,8 +138,9 @@ public final class PercolationView: ScreenSaverView {
 
     private func drawNodes(_ ctx: CGContext) {
         let cfg = sim.config
+        let s = cfg.displayScale
         let now = sim.now
-        ctx.setLineWidth(1)
+        ctx.setLineWidth(1 * s)
         for n in sim.nodes {
             let p = CGPoint(x: n.x, y: n.y)
             switch n.state {
@@ -143,21 +150,21 @@ public final class PercolationView: ScreenSaverView {
                 ctx.setFillColor(cgColor(theme.energy, alpha: 0.95))
                 ctx.fillEllipse(in: circleRect(p, n.r * 1.5))
                 ctx.setStrokeColor(cgColor(theme.energy, alpha: 0.5 * (1 - pa)))
-                ctx.strokeEllipse(in: circleRect(p, n.r + pa * 16))
+                ctx.strokeEllipse(in: circleRect(p, n.r + pa * 16 * s))
             case .refractory:
                 // Dimmed dot + recovery arc refilling from the top.
                 let pr = min(1, (now - n.stateT) / n.refrMs)
                 ctx.setFillColor(cgColor(theme.node, alpha: 0.25))
                 ctx.fillEllipse(in: circleRect(p, n.r))
                 ctx.setStrokeColor(cgColor(theme.node, alpha: 0.55))
-                strokeArc(ctx, center: p, radius: n.r + 2.5, progress: pr)
+                strokeArc(ctx, center: p, radius: n.r + 2.5 * s, progress: pr)
             case .resting:
                 ctx.setFillColor(cgColor(theme.node, alpha: 0.65))
                 ctx.fillEllipse(in: circleRect(p, n.r))
                 // Primed: partial charge arc shows pot/K progress to firing.
                 if n.pot > 0 {
                     ctx.setStrokeColor(cgColor(theme.energy, alpha: 0.6))
-                    strokeArc(ctx, center: p, radius: n.r + 2.5,
+                    strokeArc(ctx, center: p, radius: n.r + 2.5 * s,
                               progress: Double(n.pot) / Double(cfg.k))
                 }
             }
@@ -167,14 +174,15 @@ public final class PercolationView: ScreenSaverView {
     /// Small bright particles with a soft halo.
     private func drawMessages(_ ctx: CGContext) {
         let now = sim.now
+        let s = sim.config.displayScale
         for m in sim.msgs {
             let prog = m.progress(at: now)
             let p = CGPoint(x: m.a.x + (m.b.x - m.a.x) * prog,
                             y: m.a.y + (m.b.y - m.a.y) * prog)
             ctx.setFillColor(cgColor(theme.energy, alpha: 0.16))
-            ctx.fillEllipse(in: circleRect(p, 5))
+            ctx.fillEllipse(in: circleRect(p, 5 * s))
             ctx.setFillColor(cgColor(theme.energy, alpha: 0.9))
-            ctx.fillEllipse(in: circleRect(p, 1.7))
+            ctx.fillEllipse(in: circleRect(p, 1.7 * s))
         }
     }
 

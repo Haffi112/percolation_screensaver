@@ -101,7 +101,7 @@ public final class PercolationSim {
         let maxMsgs = max(260, nodes.count * 2)    // cap scales with big displays
         for (m, d2) in targets.prefix(config.fanout) {
             guard msgs.count < maxMsgs else { break }
-            let base = d2.squareRoot() / config.msgSpeed
+            let base = d2.squareRoot() / config.scaledMsgSpeed
             let mult: Double
             switch config.messageSpeedMode {
             case .constant:
