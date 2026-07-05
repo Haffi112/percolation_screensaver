@@ -16,8 +16,8 @@ test:
 
 preview: gen
 	xcodebuild -project Percolation.xcodeproj -scheme PercolationPreview \
-	  -configuration Debug -derivedDataPath $(DERIVED) build
-	open "$(DERIVED)/Build/Products/Debug/PercolationPreview.app"
+	  -configuration Release -derivedDataPath $(DERIVED) build
+	open "$(DERIVED)/Build/Products/Release/PercolationPreview.app"
 
 install: build
 	rm -rf "$(DEST)/Percolation.saver"
