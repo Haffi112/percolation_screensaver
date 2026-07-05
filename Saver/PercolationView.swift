@@ -52,7 +52,102 @@ public final class PercolationView: ScreenSaverView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.setFillColor(cgColor(theme.background))
         ctx.fill(bounds)
-        // Task 8: edges, nodes, messages.
+        drawEdges(ctx)
+        drawNodes(ctx)
+        drawMessages(ctx)
+    }
+
+    /// Hairline mesh. Alpha is quantised into 5 buckets so the whole mesh
+    /// strokes in ~5 draw calls instead of thousands (same trick as the blog).
+    private func drawEdges(_ ctx: CGContext) {
+        let buckets = 5
+        let paths = (0..<buckets).map { _ in CGMutablePath() }
+        let linkDist = sim.config.linkDist
+        let maxD2 = linkDist * linkDist
+        let nodes = sim.nodes
+        for i in nodes.indices {
+            let a = nodes[i]
+            for j in (i + 1)..<nodes.count {
+                let b = nodes[j]
+                let dx = a.x - b.x, dy = a.y - b.y
+                let d2 = dx * dx + dy * dy
+                if d2 > maxD2 { continue }
+                let t = 1 - d2.squareRoot() / linkDist
+                let bi = min(buckets - 1, Int(t * Double(buckets)))
+                paths[bi].move(to: CGPoint(x: a.x, y: a.y))
+                paths[bi].addLine(to: CGPoint(x: b.x, y: b.y))
+            }
+        }
+        ctx.setLineWidth(0.75)
+        for bi in 0..<buckets {
+            ctx.setStrokeColor(cgColor(theme.edge, alpha: 0.16 * (Double(bi) + 0.5) / Double(buckets)))
+            ctx.addPath(paths[bi])
+            ctx.strokePath()
+        }
+    }
+
+    private func drawNodes(_ ctx: CGContext) {
+        let cfg = sim.config
+        let now = sim.now
+        ctx.setLineWidth(1)
+        for n in sim.nodes {
+            let p = CGPoint(x: n.x, y: n.y)
+            switch n.state {
+            case .active:
+                // Brighter, larger, with an expanding pulse ring.
+                let pa = min(1, (now - n.stateT) / cfg.activeMs)
+                ctx.setFillColor(cgColor(theme.energy, alpha: 0.95))
+                ctx.fillEllipse(in: circleRect(p, n.r * 1.5))
+                ctx.setStrokeColor(cgColor(theme.energy, alpha: 0.5 * (1 - pa)))
+                ctx.strokeEllipse(in: circleRect(p, n.r + pa * 16))
+            case .refractory:
+                // Dimmed dot + recovery arc refilling from the top.
+                let pr = min(1, (now - n.stateT) / n.refrMs)
+                ctx.setFillColor(cgColor(theme.node, alpha: 0.25))
+                ctx.fillEllipse(in: circleRect(p, n.r))
+                ctx.setStrokeColor(cgColor(theme.node, alpha: 0.55))
+                strokeArc(ctx, center: p, radius: n.r + 2.5, progress: pr)
+            case .resting:
+                ctx.setFillColor(cgColor(theme.node, alpha: 0.65))
+                ctx.fillEllipse(in: circleRect(p, n.r))
+                // Primed: partial charge arc shows pot/K progress to firing.
+                if n.pot > 0 {
+                    ctx.setStrokeColor(cgColor(theme.energy, alpha: 0.6))
+                    strokeArc(ctx, center: p, radius: n.r + 2.5,
+                              progress: Double(n.pot) / Double(cfg.k))
+                }
+            }
+        }
+    }
+
+    /// Small bright particles with a soft halo.
+    private func drawMessages(_ ctx: CGContext) {
+        let now = sim.now
+        for m in sim.msgs {
+            let prog = m.progress(at: now)
+            let p = CGPoint(x: m.a.x + (m.b.x - m.a.x) * prog,
+                            y: m.a.y + (m.b.y - m.a.y) * prog)
+            ctx.setFillColor(cgColor(theme.energy, alpha: 0.16))
+            ctx.fillEllipse(in: circleRect(p, 5))
+            ctx.setFillColor(cgColor(theme.energy, alpha: 0.9))
+            ctx.fillEllipse(in: circleRect(p, 1.7))
+        }
+    }
+
+    private func circleRect(_ c: CGPoint, _ r: Double) -> CGRect {
+        CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+    }
+
+    /// Arc from 12 o'clock, sweeping clockwise by `progress` of a full turn.
+    private func strokeArc(_ ctx: CGContext, center: CGPoint, radius: Double, progress: Double) {
+        let prog = min(progress, 0.9999)   // full circle: start==end draws nothing
+        guard prog > 0 else { return }
+        ctx.beginPath()
+        ctx.addArc(center: center, radius: radius,
+                   startAngle: .pi / 2,
+                   endAngle: .pi / 2 - 2 * .pi * prog,
+                   clockwise: true)
+        ctx.strokePath()
     }
 
     func cgColor(_ c: RGBA, alpha: Double = 1) -> CGColor {
