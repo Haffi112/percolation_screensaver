@@ -25,7 +25,7 @@ Simulation logic lives in pure Swift types (`PercolationSim`, `Node`,
 Core Graphics, a direct port of the blog's canvas code (alpha-bucketed edge
 paths, glow pulse rings, refractory refill arcs, particle halos).
 
-Install: build → copy to `~/Library/Screen Savers/` → ad-hoc codesign.
+Install: build (ad-hoc signed at build time) → copy to `~/Library/Screen Savers/`.
 
 ## Simulation (ported from GraphField.astro)
 
@@ -64,7 +64,7 @@ sheet in System Settings:
 | Node density | Sparse ↔ Dense slider | 1/4500 px² |
 | Wave frequency | Calm (~10s) ↔ Lively (~2s) | every 2–5s |
 | Animation speed | 0.25× ↔ 2× global multiplier | 1× |
-| Refractory period | 1s ↔ 10s mean (±20% per-node jitter) | 2.6–4.2s |
+| Refractory period | 1s ↔ 10s mean (±20% per-node jitter) | 3.4s mean (~2.7–4.1s) |
 | Message speed | Constant / Random | Constant |
 
 **Random message speed:** travel time = (distance ÷ base speed) × a draw from
