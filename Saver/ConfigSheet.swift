@@ -1,0 +1,94 @@
+import AppKit
+import PercolationCore
+
+/// Programmatic Options sheet. Slider mappings:
+///   density:  0 (sparse, 9000 px²/node) … 1 (dense, 2200 px²/node)
+///   waves:    0 (calm, mean 10s) … 1 (lively, mean 2s)
+final class ConfigSheetController: NSObject {
+    let window: NSPanel
+
+    private let themePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let densitySlider = NSSlider(value: 0.5, minValue: 0, maxValue: 1,
+                                         target: nil, action: nil)
+    private let waveSlider = NSSlider(value: 0.8, minValue: 0, maxValue: 1,
+                                      target: nil, action: nil)
+    private let speedSlider = NSSlider(value: 1, minValue: 0.25, maxValue: 2,
+                                       target: nil, action: nil)
+    private let refractorySlider = NSSlider(value: 3.4, minValue: 1, maxValue: 10,
+                                            target: nil, action: nil)
+    private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+
+    override init() {
+        window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                         styleMask: [.titled], backing: .buffered, defer: true)
+        super.init()
+
+        themePopup.addItems(withTitles: Themes.all.map(\.name))
+        modePopup.addItems(withTitles: ["Constant", "Random (exponential)"])
+
+        let grid = NSGridView(views: [
+            [label("Theme"), themePopup],
+            [label("Density (sparse → dense)"), densitySlider],
+            [label("Waves (calm → lively)"), waveSlider],
+            [label("Speed (0.25× → 2×)"), speedSlider],
+            [label("Recovery time (1–10 s)"), refractorySlider],
+            [label("Message speed"), modePopup],
+        ])
+        grid.rowSpacing = 12
+        grid.column(at: 0).xPlacement = .trailing
+
+        let ok = NSButton(title: "OK", target: self, action: #selector(okPressed))
+        ok.keyEquivalent = "\r"
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
+        let buttons = NSStackView(views: [cancel, ok])
+
+        let stack = NSStackView(views: [grid, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .trailing
+        stack.spacing = 16
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+
+        for slider in [densitySlider, waveSlider, speedSlider, refractorySlider] {
+            slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        }
+        window.contentView = stack
+        stack.layoutSubtreeIfNeeded()
+        window.setContentSize(stack.fittingSize)
+
+        load()
+    }
+
+    private func label(_ s: String) -> NSTextField { NSTextField(labelWithString: s) }
+
+    private func load() {
+        let s = Settings.load()
+        themePopup.selectItem(at: Themes.all.firstIndex { $0.id == s.themeID } ?? 0)
+        densitySlider.doubleValue = (9000 - s.pixelsPerNode) / (9000 - 2200)
+        waveSlider.doubleValue = (10 - s.waveMeanSeconds) / 8
+        speedSlider.doubleValue = s.speed
+        refractorySlider.doubleValue = s.refractoryMeanSeconds
+        modePopup.selectItem(at: s.messageSpeedMode == .constant ? 0 : 1)
+    }
+
+    @objc private func okPressed() {
+        var s = Settings.load()
+        s.themeID = Themes.all[max(0, themePopup.indexOfSelectedItem)].id
+        s.pixelsPerNode = 9000 - densitySlider.doubleValue * (9000 - 2200)
+        s.waveMeanSeconds = 10 - waveSlider.doubleValue * 8
+        s.speed = speedSlider.doubleValue
+        s.refractoryMeanSeconds = refractorySlider.doubleValue
+        s.messageSpeedMode = modePopup.indexOfSelectedItem == 1 ? .random : .constant
+        s.save()
+        dismiss()
+    }
+
+    @objc private func cancelPressed() { dismiss() }
+
+    private func dismiss() {
+        if let parent = window.sheetParent {
+            parent.endSheet(window)
+        } else {
+            window.orderOut(nil)
+        }
+    }
+}

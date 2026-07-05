@@ -23,6 +23,16 @@ public final class PercolationView: ScreenSaverView {
         animationTimeInterval = 1.0 / 60.0
     }
 
+    private var sheetController: ConfigSheetController?   // retains target of buttons
+
+    public override var hasConfigureSheet: Bool { true }
+
+    public override var configureSheet: NSWindow? {
+        let controller = ConfigSheetController()
+        sheetController = controller
+        return controller.window
+    }
+
     public override func startAnimation() {
         super.startAnimation()
         reloadSettings()
