@@ -95,4 +95,79 @@ func testNode(_ x: Double, _ y: Double, refrMs: Double = 3000) -> Node {
     }
     #expect(mults.allSatisfy { $0 >= 0.15 && $0 <= 4.0 })
     #expect(Set(mults.map { ($0 * 1000).rounded() }).count > 100)  // actually random
+    #expect(mults.reduce(0, +) / Double(mults.count) < 1.3)  // exponential, not uniform
+}
+
+@Test func fireRespectsGlobalMessageCap() {
+    let sim = makeSim()
+    sim.nextAmbient = .infinity
+    let hub = testNode(0, 0)
+    let neighbour = testNode(10, 0)
+    sim.nodes = [hub, neighbour]
+    let dummyA = testNode(1000, 1000), dummyB = testNode(1001, 1000)
+    sim.msgs = (0..<260).map { _ in
+        Message(a: dummyA, b: dummyB, start: 0, dur: 1, gen: 1)
+    }
+    sim.fire(hub)
+    #expect(sim.msgs.count == 260)   // cap reached — nothing appended
+}
+
+/// Advance sim in ≤50ms slices (advance() caps dt at 50).
+func run(_ sim: PercolationSim, ms: Double) {
+    var left = ms
+    while left > 0 {
+        sim.advance(realDtMs: min(50, left))
+        left -= 50
+    }
+}
+
+@Test func stateMachineActiveToRefractoryToResting() {
+    let sim = makeSim()
+    sim.nextAmbient = .infinity
+    let n = testNode(0, 0, refrMs: 1000)
+    sim.nodes = [n]
+    sim.fire(n)
+    run(sim, ms: 700)                    // past ACTIVE_MS (600)
+    #expect(n.state == .refractory)
+    run(sim, ms: 1100)                   // past refrMs
+    #expect(n.state == .resting)
+}
+
+@Test func kThresholdTwoMessagesRequiredThenCascades() {
+    let sim = makeSim()
+    sim.nextAmbient = .infinity
+    let target = testNode(0, 0)
+    let s1 = testNode(100, 0), s2 = testNode(0, 100)
+    sim.nodes = [target, s1, s2]
+    sim.fire(s1)                          // sends to target and s2 (both resting)
+    sim.fire(s2)                          // now active, sends to target only
+    // target receives 2 messages ~1176ms later (100px / 0.085 px/ms)
+    run(sim, ms: 600)
+    #expect(target.state == .resting && target.pot <= 1)
+    run(sim, ms: 800)
+    #expect(target.state == .active)      // K=2 reached → fired
+}
+
+@Test func singleMessagePotentialDecays() {
+    let sim = makeSim()
+    sim.nextAmbient = .infinity
+    let target = testNode(0, 0)
+    let s = testNode(100, 0)
+    sim.nodes = [target, s]
+    sim.fire(s)
+    run(sim, ms: 1400)                    // message arrived (~1176ms)
+    #expect(target.pot == 1)
+    #expect(target.state == .resting)     // one message < K
+    run(sim, ms: 2800)                    // past POT_MS (2600)
+    #expect(target.pot == 0)              // charge leaked away
+}
+
+@Test func speedMultiplierScalesSimTime() {
+    let sim = makeSim { $0.speed = 2.0 }
+    sim.nextAmbient = .infinity
+    sim.nodes = [testNode(0, 0)]
+    sim.advance(realDtMs: 10)
+    #expect(sim.now == 20)
+    sim.advance(realDtMs: 100)            // capped at 50 real ms → 100 sim ms
+    #expect(sim.now == 120)
 }

@@ -116,6 +116,59 @@ public final class PercolationSim {
     }
 
     func step(dt: Double) {
-        // Tasks 5–6
+        let k = dt / 16.7   // normalise to the blog's 60fps baseline
+        for n in nodes {
+            // Weak spring toward home anchor + a whisper of noise, so the
+            // field drifts forever without clumping.
+            n.vx += (n.hx - n.x) * 0.00035 * k + rand(-0.02, 0.02) * k
+            n.vy += (n.hy - n.y) * 0.00035 * k + rand(-0.02, 0.02) * k
+
+            // State clock: active → refractory → rest; collected potential
+            // leaks away if the second message never arrives.
+            if n.state == .active, now - n.stateT > config.activeMs {
+                n.state = .refractory
+                n.stateT = now
+            } else if n.state == .refractory, now - n.stateT > n.refrMs {
+                n.state = .resting
+            }
+            if n.pot > 0, now - n.potT > config.potMs { n.pot = 0 }
+
+            n.vx = max(-0.5, min(0.5, n.vx * 0.995))
+            n.vy = max(-0.5, min(0.5, n.vy * 0.995))
+            n.x += n.vx * k
+            n.y += n.vy * k
+        }
+
+        // Two-phase delivery, same as the blog: collect arrivals first,
+        // deliver AFTER msgs is reassigned, so cascade messages spawned by
+        // fire() land in the new array instead of being discarded.
+        var arrivals: [Message] = []
+        let dropD2 = (config.linkDist * 1.35) * (config.linkDist * 1.35)
+        msgs = msgs.filter { p in
+            if now - p.start >= p.dur {
+                arrivals.append(p)
+                return false
+            }
+            // Drop messages whose endpoints drifted apart (edge vanished).
+            let dx = p.a.x - p.b.x, dy = p.a.y - p.b.y
+            return dx * dx + dy * dy < dropD2
+        }
+        for p in arrivals {
+            guard p.b.state == .resting else { continue }
+            p.b.pot += 1
+            p.b.potT = now
+            if p.b.pot >= config.k { fire(p.b, from: p.a, gen: p.gen) }
+        }
+
+        // Ambient wave seeding.
+        if now >= nextAmbient {
+            seedWave()
+            let mean = config.waveMeanSeconds * 1000
+            nextAmbient = now + rand(0.65 * mean, 1.35 * mean)
+        }
+    }
+
+    public func seedWave() {
+        // Task 6
     }
 }
