@@ -212,7 +212,9 @@ func run(_ sim: PercolationSim, ms: Double) {
     sim2.nodes = [a2, b2]
     sim2.fire(a2)
 
-    #expect(abs(sim1.msgs[0].dur - sim2.msgs[0].dur) < 0.001)
+    #expect(!sim1.msgs.isEmpty && !sim2.msgs.isEmpty)
+    guard let m1 = sim1.msgs.first, let m2 = sim2.msgs.first else { return }
+    #expect(abs(m1.dur - m2.dur) < 0.001)
 }
 
 @Test func ambientSeedingHappensDuringAdvance() {

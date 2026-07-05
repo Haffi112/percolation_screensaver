@@ -128,7 +128,7 @@ public final class PercolationView: ScreenSaverView {
                 paths[bi].addLine(to: CGPoint(x: b.x, y: b.y))
             }
         }
-        ctx.setLineWidth(0.75)
+        ctx.setLineWidth(0.75)  // deliberately unscaled: the mesh stays hairline at any display size
         for bi in 0..<buckets {
             ctx.setStrokeColor(cgColor(theme.edge, alpha: 0.16 * (Double(bi) + 0.5) / Double(buckets)))
             ctx.addPath(paths[bi])
