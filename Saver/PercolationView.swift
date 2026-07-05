@@ -57,6 +57,9 @@ public final class PercolationView: ScreenSaverView {
         if #available(macOS 14.0, *), displayLinkDriver == nil {
             let proxy = DisplayLinkProxy(view: self)
             let link = displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+            // ProMotion displays default to 120Hz, which halves the frame
+            // budget and causes rate ramps; the sim targets a steady 60.
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             displayLinkDriver = link
         }
@@ -81,14 +84,14 @@ public final class PercolationView: ScreenSaverView {
 
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        edgeLayer = nil   // CGLayer rasterises at creation-time resolution
+        invalidateEdgeImage()   // bitmap rasterises at creation-time resolution
     }
 
     /// Re-read defaults (the Options sheet may have changed them) and reseed.
     private func reloadSettings() {
         let settings = Settings.load()
         theme = settings.theme
-        edgeLayer = nil   // theme/settings change shouldn't blit stale edges
+        invalidateEdgeImage()   // theme/settings change shouldn't blit stale edges
         var config = settings.simConfig()
         // ~1M pt² (the blog hero's scale) ⇒ 1.0. Big displays scale up to
         // keep density constant; the System Settings thumbnail scales down
@@ -136,134 +139,199 @@ public final class PercolationView: ScreenSaverView {
         frameWork.removeAll()
     }
 
+    public override var isOpaque: Bool { true }
+
     public override func draw(_ rect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.setFillColor(cgColor(theme.background))
         ctx.fill(bounds)
-        drawCachedEdges(ctx)
+        if let edgeImage {
+            ctx.draw(edgeImage, in: bounds)
+        }
+        refreshEdgeImageIfStale()
         drawNodes(ctx)
         drawMessages(ctx)
     }
 
-    private var edgeLayer: CGLayer?
-    private var edgeLayerFramesLeft = 0
-    private static let edgeRefreshInterval = 3
+    private var edgeImage: CGImage?
+    private var edgeImageAge = 0            // frames since last kicked-off render
+    private var edgeRenderInFlight = false
+    private var edgeGeneration = 0          // bumped to invalidate in-flight results
+    private static let edgeRenderQueue = DispatchQueue(label: "is.haffi.Percolation.edges", qos: .userInteractive)
 
-    /// The mesh drifts ~0.25 px/frame, so re-stroking thousands of hairlines
-    /// every frame is wasted work: refresh a cached layer every few frames
-    /// and blit it in between (review benchmark: stroking dominates 5K frames).
-    private func drawCachedEdges(_ ctx: CGContext) {
-        let size = bounds.size
-        if edgeLayer == nil || edgeLayer!.size != size {
-            edgeLayer = CGLayer(ctx, size: size, auxiliaryInfo: nil)
-            edgeLayerFramesLeft = 0
-        }
-        guard let layer = edgeLayer else {
-            drawEdges(ctx)   // CGLayer unavailable — degrade to direct stroking
-            return
-        }
-        if edgeLayerFramesLeft <= 0, let layerCtx = layer.context {
-            layerCtx.clear(CGRect(origin: .zero, size: size))
-            drawEdges(layerCtx)
-            edgeLayerFramesLeft = Self.edgeRefreshInterval
-        }
-        edgeLayerFramesLeft -= 1
-        ctx.draw(layer, at: .zero)
+    private func invalidateEdgeImage() {
+        edgeGeneration += 1
+        edgeImage = nil
+        edgeRenderInFlight = false
+        edgeImageAge = 3   // render again ASAP
     }
 
-    /// Hairline mesh. Alpha is quantised into 5 buckets so the whole mesh
-    /// strokes in ~5 draw calls instead of thousands (same trick as the blog).
-    private func drawEdges(_ ctx: CGContext) {
+    /// Re-renders the hairline mesh on a background queue every few frames.
+    /// The mesh drifts ~0.25 px/frame, so slight staleness is invisible, and
+    /// moving the stroke off the main thread removes the periodic frame spike.
+    private func refreshEdgeImageIfStale() {
+        edgeImageAge += 1
+        guard edgeImageAge >= 3, !edgeRenderInFlight, bounds.width > 0, bounds.height > 0 else { return }
+        edgeRenderInFlight = true
+        edgeImageAge = 0
+
+        let generation = edgeGeneration
+        let size = bounds.size
+        let scale = window?.backingScaleFactor ?? 2
+        let positions = sim.nodes.map { CGPoint(x: $0.x, y: $0.y) }
+        let linkDist = sim.config.scaledLinkDist
+        let edgeColor = theme.edge
+
+        Self.edgeRenderQueue.async { [weak self] in
+            let image = Self.renderEdgeImage(positions: positions, linkDist: linkDist,
+                                             color: edgeColor, size: size, scale: scale)
+            DispatchQueue.main.async {
+                guard let self, self.edgeGeneration == generation else { return }
+                self.edgeImage = image
+                self.edgeRenderInFlight = false
+            }
+        }
+    }
+
+    /// Hairline mesh into an offscreen bitmap. Alpha is quantised into 5
+    /// buckets so the whole mesh strokes in ~5 draw calls instead of
+    /// thousands (same trick as the blog).
+    private static func renderEdgeImage(positions: [CGPoint], linkDist: Double,
+                                        color: RGBA, size: CGSize, scale: CGFloat) -> CGImage? {
+        let w = Int(size.width * scale), h = Int(size.height * scale)
+        guard w > 0, h > 0,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
         let buckets = 5
         let paths = (0..<buckets).map { _ in CGMutablePath() }
-        let linkDist = sim.config.scaledLinkDist
         let maxD2 = linkDist * linkDist
-        let nodes = sim.nodes
-        for i in nodes.indices {
-            let a = nodes[i]
-            for j in (i + 1)..<nodes.count {
-                let b = nodes[j]
+        for i in positions.indices {
+            let a = positions[i]
+            for j in (i + 1)..<positions.count {
+                let b = positions[j]
                 let dx = a.x - b.x, dy = a.y - b.y
                 let d2 = dx * dx + dy * dy
                 if d2 > maxD2 { continue }
                 let t = 1 - d2.squareRoot() / linkDist
                 let bi = min(buckets - 1, Int(t * Double(buckets)))
-                paths[bi].move(to: CGPoint(x: a.x, y: a.y))
-                paths[bi].addLine(to: CGPoint(x: b.x, y: b.y))
+                paths[bi].move(to: a)
+                paths[bi].addLine(to: b)
             }
         }
         ctx.setLineWidth(0.75)  // deliberately unscaled: the mesh stays hairline at any display size
         for bi in 0..<buckets {
-            ctx.setStrokeColor(cgColor(theme.edge, alpha: 0.16 * (Double(bi) + 0.5) / Double(buckets)))
+            ctx.setStrokeColor(CGColor(srgbRed: color.r, green: color.g, blue: color.b,
+                                       alpha: color.a * 0.16 * (Double(bi) + 0.5) / Double(buckets)))
             ctx.addPath(paths[bi])
             ctx.strokePath()
         }
+        return ctx.makeImage()
     }
 
+    /// One path per (color, alpha) group so hundreds of nodes cost a handful
+    /// of CG draw calls instead of hundreds (per-node fills/strokes were the
+    /// reason frame time degraded as wave activity rose).
     private func drawNodes(_ ctx: CGContext) {
         let cfg = sim.config
         let s = cfg.displayScale
         let now = sim.now
-        ctx.setLineWidth(1 * s)
+        let restingDots = CGMutablePath()
+        let refractoryDots = CGMutablePath()
+        let activeDots = CGMutablePath()
+        let recoveryArcs = CGMutablePath()
+        let chargeArcs = CGMutablePath()
+        // Pulse-ring alpha fades per node; quantise into 5 buckets like the
+        // edge mesh so the rings still batch into a few strokes.
+        let buckets = 5
+        let pulseRings = (0..<buckets).map { _ in CGMutablePath() }
+
         for n in sim.nodes {
             let p = CGPoint(x: n.x, y: n.y)
             switch n.state {
             case .active:
                 // Brighter, larger, with an expanding pulse ring.
                 let pa = min(1, (now - n.stateT) / cfg.activeMs)
-                ctx.setFillColor(cgColor(theme.energy, alpha: 0.95))
-                ctx.fillEllipse(in: circleRect(p, n.r * 1.5))
-                ctx.setStrokeColor(cgColor(theme.energy, alpha: 0.5 * (1 - pa)))
-                ctx.strokeEllipse(in: circleRect(p, n.r + pa * 16 * s))
+                activeDots.addEllipse(in: circleRect(p, n.r * 1.5))
+                let fade = 1 - pa   // ring alpha is 0.5 * fade
+                if fade > 0 {
+                    let bi = min(buckets - 1, Int(fade * Double(buckets)))
+                    pulseRings[bi].addEllipse(in: circleRect(p, n.r + pa * 16 * s))
+                }
             case .refractory:
                 // Dimmed dot + recovery arc refilling from the top.
                 let pr = min(1, (now - n.stateT) / n.refrMs)
-                ctx.setFillColor(cgColor(theme.node, alpha: 0.25))
-                ctx.fillEllipse(in: circleRect(p, n.r))
-                ctx.setStrokeColor(cgColor(theme.node, alpha: 0.55))
-                strokeArc(ctx, center: p, radius: n.r + 2.5 * s, progress: pr)
+                refractoryDots.addEllipse(in: circleRect(p, n.r))
+                addArc(to: recoveryArcs, center: p, radius: n.r + 2.5 * s, progress: pr)
             case .resting:
-                ctx.setFillColor(cgColor(theme.node, alpha: 0.65))
-                ctx.fillEllipse(in: circleRect(p, n.r))
+                restingDots.addEllipse(in: circleRect(p, n.r))
                 // Primed: partial charge arc shows pot/K progress to firing.
                 if n.pot > 0 {
-                    ctx.setStrokeColor(cgColor(theme.energy, alpha: 0.6))
-                    strokeArc(ctx, center: p, radius: n.r + 2.5 * s,
-                              progress: Double(n.pot) / Double(cfg.k))
+                    addArc(to: chargeArcs, center: p, radius: n.r + 2.5 * s,
+                           progress: Double(n.pot) / Double(cfg.k))
                 }
             }
         }
+
+        fill(ctx, restingDots, cgColor(theme.node, alpha: 0.65))
+        fill(ctx, refractoryDots, cgColor(theme.node, alpha: 0.25))
+        fill(ctx, activeDots, cgColor(theme.energy, alpha: 0.95))
+        ctx.setLineWidth(1 * s)
+        stroke(ctx, recoveryArcs, cgColor(theme.node, alpha: 0.55))
+        stroke(ctx, chargeArcs, cgColor(theme.energy, alpha: 0.6))
+        for bi in 0..<buckets {
+            stroke(ctx, pulseRings[bi],
+                   cgColor(theme.energy, alpha: 0.5 * (Double(bi) + 0.5) / Double(buckets)))
+        }
     }
 
-    /// Small bright particles with a soft halo.
+    /// Small bright particles with a soft halo, batched into two fills.
     private func drawMessages(_ ctx: CGContext) {
         let now = sim.now
         let s = sim.config.displayScale
+        let halos = CGMutablePath()
+        let cores = CGMutablePath()
         for m in sim.msgs {
             let prog = m.progress(at: now)
             let p = CGPoint(x: m.a.x + (m.b.x - m.a.x) * prog,
                             y: m.a.y + (m.b.y - m.a.y) * prog)
-            ctx.setFillColor(cgColor(theme.energy, alpha: 0.16))
-            ctx.fillEllipse(in: circleRect(p, 5 * s))
-            ctx.setFillColor(cgColor(theme.energy, alpha: 0.9))
-            ctx.fillEllipse(in: circleRect(p, 1.7 * s))
+            halos.addEllipse(in: circleRect(p, 5 * s))
+            cores.addEllipse(in: circleRect(p, 1.7 * s))
         }
+        fill(ctx, halos, cgColor(theme.energy, alpha: 0.16))
+        fill(ctx, cores, cgColor(theme.energy, alpha: 0.9))
+    }
+
+    private func fill(_ ctx: CGContext, _ path: CGPath, _ color: CGColor) {
+        guard !path.isEmpty else { return }
+        ctx.setFillColor(color)
+        ctx.addPath(path)
+        ctx.fillPath()
+    }
+
+    private func stroke(_ ctx: CGContext, _ path: CGPath, _ color: CGColor) {
+        guard !path.isEmpty else { return }
+        ctx.setStrokeColor(color)
+        ctx.addPath(path)
+        ctx.strokePath()
     }
 
     private func circleRect(_ c: CGPoint, _ r: Double) -> CGRect {
         CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
     }
 
-    /// Arc from 12 o'clock, sweeping clockwise by `progress` of a full turn.
-    private func strokeArc(_ ctx: CGContext, center: CGPoint, radius: Double, progress: Double) {
+    /// Arc from 12 o'clock, sweeping clockwise by `progress` of a full turn,
+    /// appended as its own subpath (move first so nothing joins subpaths).
+    private func addArc(to path: CGMutablePath, center: CGPoint, radius: Double, progress: Double) {
         let prog = min(progress, 0.9999)   // full circle: start==end draws nothing
         guard prog > 0 else { return }
-        ctx.beginPath()
-        ctx.addArc(center: center, radius: radius,
-                   startAngle: .pi / 2,
-                   endAngle: .pi / 2 - 2 * .pi * prog,
-                   clockwise: true)
-        ctx.strokePath()
+        path.move(to: CGPoint(x: center.x, y: center.y + radius))
+        path.addArc(center: center, radius: radius,
+                    startAngle: .pi / 2,
+                    endAngle: .pi / 2 - 2 * .pi * prog,
+                    clockwise: true)
     }
 
     func cgColor(_ c: RGBA, alpha: Double = 1) -> CGColor {
