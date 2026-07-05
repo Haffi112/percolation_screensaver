@@ -11,6 +11,7 @@ let window = NSWindow(contentRect: rect,
                       styleMask: [.titled, .closable, .resizable],
                       backing: .buffered, defer: false)
 window.title = "Percolation Preview"
+window.isReleasedWhenClosed = false
 
 let view = PercolationView(frame: rect, isPreview: false)!
 view.autoresizingMask = [.width, .height]

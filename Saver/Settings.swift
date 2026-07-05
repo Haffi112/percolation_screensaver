@@ -15,7 +15,8 @@ struct Settings {
     var messageSpeedMode: MessageSpeedMode
 
     static var defaults: ScreenSaverDefaults {
-        ScreenSaverDefaults(forModuleWithName: moduleName)!
+        ScreenSaverDefaults(forModuleWithName: moduleName)
+            ?? ScreenSaverDefaults(forModuleWithName: "PercolationFallback")!
     }
 
     static func load() -> Settings {

@@ -23,6 +23,7 @@ install: build
 	rm -rf "$(DEST)/Percolation.saver"
 	mkdir -p "$(DEST)"
 	cp -R "$(SAVER)" "$(DEST)/"
+	-killall legacyScreenSaver 2>/dev/null || true
 	@echo "Installed. System Settings → Screen Saver → Percolation."
 
 clean:

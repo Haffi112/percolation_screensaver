@@ -33,7 +33,15 @@ public final class PercolationView: ScreenSaverView {
     private func reloadSettings() {
         let settings = Settings.load()
         theme = settings.theme
-        sim.config = settings.simConfig()
+        var config = settings.simConfig()
+        // ~1M pt² (the blog hero's scale) ⇒ 1.0. Big displays scale up to
+        // keep density constant; the System Settings thumbnail scales down
+        // so it shows a miniature field instead of a dense tangle.
+        let area = bounds.width * bounds.height
+        let raw = (area / 1_000_000).squareRoot()
+        config.displayScale = isPreview ? max(0.35, min(1.0, raw))
+                                        : max(1.0, min(2.2, raw))
+        sim.config = config
         sim.reset(width: bounds.width, height: bounds.height)
     }
 
@@ -52,9 +60,35 @@ public final class PercolationView: ScreenSaverView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.setFillColor(cgColor(theme.background))
         ctx.fill(bounds)
-        drawEdges(ctx)
+        drawCachedEdges(ctx)
         drawNodes(ctx)
         drawMessages(ctx)
+    }
+
+    private var edgeLayer: CGLayer?
+    private var edgeLayerFramesLeft = 0
+    private static let edgeRefreshInterval = 3
+
+    /// The mesh drifts ~0.25 px/frame, so re-stroking thousands of hairlines
+    /// every frame is wasted work: refresh a cached layer every few frames
+    /// and blit it in between (review benchmark: stroking dominates 5K frames).
+    private func drawCachedEdges(_ ctx: CGContext) {
+        let size = bounds.size
+        if edgeLayer == nil || edgeLayer!.size != size {
+            edgeLayer = CGLayer(ctx, size: size, auxiliaryInfo: nil)
+            edgeLayerFramesLeft = 0
+        }
+        guard let layer = edgeLayer else {
+            drawEdges(ctx)   // CGLayer unavailable — degrade to direct stroking
+            return
+        }
+        if edgeLayerFramesLeft <= 0, let layerCtx = layer.context {
+            layerCtx.clear(CGRect(origin: .zero, size: size))
+            drawEdges(layerCtx)
+            edgeLayerFramesLeft = Self.edgeRefreshInterval
+        }
+        edgeLayerFramesLeft -= 1
+        ctx.draw(layer, at: .zero)
     }
 
     /// Hairline mesh. Alpha is quantised into 5 buckets so the whole mesh
@@ -62,7 +96,7 @@ public final class PercolationView: ScreenSaverView {
     private func drawEdges(_ ctx: CGContext) {
         let buckets = 5
         let paths = (0..<buckets).map { _ in CGMutablePath() }
-        let linkDist = sim.config.linkDist
+        let linkDist = sim.config.scaledLinkDist
         let maxD2 = linkDist * linkDist
         let nodes = sim.nodes
         for i in nodes.indices {
