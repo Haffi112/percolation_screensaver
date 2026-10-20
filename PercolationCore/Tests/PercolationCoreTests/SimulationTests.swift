@@ -2,14 +2,26 @@ import Testing
 import Foundation
 @testable import PercolationCore
 
-func makeSim(_ configure: (inout SimConfig) -> Void = { _ in }) -> PercolationSim {
+/// Ambient seeding off, so tests drive every ignition themselves.
+func makeSim(seed: UInt64 = 42, _ configure: (inout SimConfig) -> Void = { _ in }) -> PercolationSim {
     var c = SimConfig()
+    c.ambientWaves = false
     configure(&c)
-    return PercolationSim(config: c, seed: 42)
+    return PercolationSim(config: c, seed: seed)
 }
 
-func testNode(_ x: Double, _ y: Double, refrMs: Double = 3000) -> Node {
-    Node(x: x, y: y, vx: 0, vy: 0, r: 1.5, refrMs: refrMs)
+/// Hand-placed, motionless nodes on a field big enough that nothing wraps
+/// unless a test puts it near a seam.
+func place(_ sim: PercolationSim, _ pts: [(Double, Double)], inh: Set<Int> = [],
+           width: Double = 2000, height: Double = 2000) {
+    sim.reset(width: width, height: height)
+    sim.nodes = pts.enumerated().map { i, p in Node(x: p.0, y: p.1, inh: inh.contains(i)) }
+    sim.link()
+}
+
+/// Advance in small fixed slices.
+func run(_ sim: PercolationSim, seconds: Double, dt: Double = 0.01) {
+    for _ in 0..<Int((seconds / dt).rounded()) { sim.advance(realDt: dt) }
 }
 
 @Test func splitMix64MatchesReferenceVectors() {
@@ -18,211 +30,249 @@ func testNode(_ x: Double, _ y: Double, refrMs: Double = 3000) -> Node {
     #expect(rng.next() == 0x6E78_9E6A_A1B9_65F4)
 }
 
-@Test func seedingScalesWithArea() {
+@Test func nodeCountFollowsBlogDensity() {
     let sim = makeSim()
-    sim.reset(width: 1000, height: 900)          // 900_000 / 4500 = 200
-    #expect(sim.nodes.count == 200)
-    #expect(sim.nodes.allSatisfy { $0.x >= 0 && $0.x <= 1000 && $0.y >= 0 && $0.y <= 900 })
+    sim.reset(width: 1100, height: 1000)          // 1.1M px² / (11000 / 1.8) = 180
+    #expect(sim.nodes.count == 180)
+    #expect(sim.nodes.allSatisfy { $0.x >= 0 && $0.x < 1100 && $0.y >= 0 && $0.y < 1000 })
     #expect(sim.nodes.allSatisfy { $0.state == .resting })
+    let inhibitory = Double(sim.nodes.filter(\.inh).count) / 180
+    #expect(inhibitory > 0.05 && inhibitory < 0.2)   // ~12%
+    sim.reset(width: 100, height: 100)
+    #expect(sim.nodes.count == 18)                // blog floor
+    sim.reset(width: 20000, height: 20000)
+    #expect(sim.nodes.count == 1500)              // safety cap
 }
 
-@Test func seedingClampsToBounds() {
+@Test func edgesUseMinimumImageAcrossSeams() {
     let sim = makeSim()
-    sim.reset(width: 100, height: 100)           // tiny preview → floor of 40
-    #expect(sim.nodes.count == 40)
-    sim.reset(width: 6000, height: 3000)         // 5K+: 4000 raw → cap 800
-    #expect(sim.nodes.count == 800)
+    place(sim, [(5, 500), (1995, 500), (200, 500)])
+    #expect(sim.edges == [Edge(a: 0, b: 1)])      // 10 px apart across the seam
+    #expect(sim.nodes[0].nb == [1] && sim.nodes[2].nb.isEmpty)
+    #expect(abs(sim.dist(0, 1) - 10) < 1e-9)
 }
 
-@Test func refractoryJitterIsWithin20Percent() {
-    let sim = makeSim { $0.refractoryMeanMs = 5000 }
-    sim.reset(width: 1000, height: 900)
-    #expect(sim.nodes.allSatisfy { $0.refrMs >= 4000 && $0.refrMs <= 6000 })
-}
-
-@Test func fireActivatesAndTargetsNearestRestedNeighbours() {
+@Test func nodesDriftAndWrapOnTheTorus() {
     let sim = makeSim()
-    sim.nextAmbient = .infinity
-    let hub = testNode(0, 0)
-    let near = [testNode(10, 0), testNode(0, 20), testNode(-30, 0), testNode(0, -40)]
-    let fifth = testNode(60, 60)         // 5th nearest — beyond fanout of 4
-    let far = testNode(500, 0)           // beyond linkDist
-    let busy = testNode(5, 5)            // nearest of all, but refractory
-    busy.state = .refractory
-    sim.nodes = [hub, fifth, far, busy] + near
-
-    sim.fire(hub)
-
-    #expect(hub.state == .active)
-    #expect(hub.pot == 0)
-    #expect(sim.msgs.count == 4)
-    #expect(Set(sim.msgs.map { ObjectIdentifier($0.b) }) ==
-            Set(near.map(ObjectIdentifier.init)))
-    #expect(sim.msgs.allSatisfy { $0.gen == 1 && $0.a === hub })
-    // constant mode: duration = distance / msgSpeed
-    let m = sim.msgs.first { $0.b === near[0] }!
-    #expect(abs(m.dur - 10 / sim.config.msgSpeed) < 0.001)
+    place(sim, [(1999, 10)])
+    sim.nodes[0].vx = 100
+    sim.nodes[0].vy = -100
+    sim.advance(realDt: 0.05)
+    #expect(abs(sim.nodes[0].x - 4) < 1e-9)       // 1999 + 5 wraps to 4
+    #expect(abs(sim.nodes[0].y - 5) < 1e-9)
 }
 
-@Test func fireExcludesSenderAndRespectsMaxGen() {
+@Test func fireSendsToNearestRestingNeighbours() {
     let sim = makeSim()
-    sim.nextAmbient = .infinity
-    let a = testNode(0, 0), b = testNode(10, 0), c = testNode(20, 0)
-    sim.nodes = [a, b, c]
+    let ring = (1...10).map { k in (500 + Double(k) * 10, 500.0) }   // 10…100 px away
+    place(sim, [(500, 500), (500, 505)] + ring)
+    sim.nodes[1].state = .refractory              // nearest of all, but not resting
 
-    sim.fire(b, from: a, gen: 3)
-    #expect(sim.msgs.count == 1)         // only c; a is excluded as sender
-    #expect(sim.msgs[0].b === c)
-    #expect(sim.msgs[0].gen == 4)
-
-    sim.msgs = []
-    sim.fire(c, gen: sim.config.maxGen)  // wave has run its course
-    #expect(c.state == .active)
-    #expect(sim.msgs.isEmpty)
+    #expect(sim.fire(0))
+    #expect(sim.nodes[0].state == .firing)
+    #expect(sim.spikes.count == 8)                // excitatory fanout
+    #expect(Set(sim.spikes.map(\.b)) == Set(2...9))
+    #expect(sim.spikes.allSatisfy { $0.a == 0 && $0.gen == 0 && !$0.inh })
+    // Deterministic transit: distance / 150 px/s, floored at 0.12 s.
+    #expect(abs(sim.spikes.first { $0.b == 2 }!.dur - 0.12) < 1e-9)
+    #expect(abs(sim.spikes.first { $0.b == 7 }!.dur - 60.0 / 150) < 1e-9)
+    #expect(!sim.fire(0))                         // already firing
 }
 
-@Test func randomModeDurationsAreClampedExponential() {
-    let sim = makeSim { $0.messageSpeedMode = .random }
-    sim.nextAmbient = .infinity
-    var mults: [Double] = []
-    for _ in 0..<200 {
-        let a = testNode(0, 0), b = testNode(100, 0)
-        sim.nodes = [a, b]
-        sim.msgs = []
-        sim.fire(a)
-        let base = 100 / sim.config.msgSpeed
-        mults.append(sim.msgs[0].dur / base)
+@Test func inhibitoryUnitsSendFewerInhibitorySpikes() {
+    let ring = (1...10).map { k in (500 + Double(k) * 10, 500.0) }
+    let sim = makeSim()
+    place(sim, [(500, 500)] + ring, inh: [0])
+    sim.fire(0)
+    #expect(sim.spikes.count == 4)
+    #expect(sim.spikes.allSatisfy { $0.inh })
+
+    let off = makeSim { $0.inhibition = false }    // inhibition off: an ordinary unit
+    place(off, [(500, 500)] + ring, inh: [0])
+    off.fire(0)
+    #expect(off.spikes.count == 8 && off.spikes.allSatisfy { !$0.inh })
+}
+
+@Test func thresholdTwoNeedsTwoHitsThenCascades() {
+    let sim = makeSim()
+    // T at the centre, two sources 60 px away (0.4 s transit).
+    place(sim, [(500, 500), (560, 500), (500, 560)])
+    sim.fire(1)
+    sim.fire(2)
+    run(sim, seconds: 0.3)
+    #expect(sim.nodes[0].state == .resting && sim.nodes[0].charge == 0)
+    run(sim, seconds: 0.15)
+    #expect(sim.nodes[0].state == .firing)
+    #expect(sim.nodes[0].gen == 1)                // one generation past the seeds
+    #expect(sim.trails.count >= 2)                // landed spikes leave trails
+}
+
+@Test func inhibitoryHitSubtractsHalf() {
+    let sim = makeSim()
+    // The inhibitory unit is closer, so its hit lands first (0.2 s).
+    place(sim, [(500, 500), (560, 500), (500, 560), (470, 500)], inh: [3])
+    sim.fire(3)
+    sim.fire(1)
+    sim.fire(2)
+    run(sim, seconds: 0.25)
+    #expect(sim.nodes[0].charge == -0.5)
+    run(sim, seconds: 0.2)
+    #expect(sim.nodes[0].charge == 1.5)           // 2 − 0.5 < r = 2
+    #expect(sim.nodes[0].state == .resting)
+}
+
+@Test func partialChargeDecays() {
+    let sim = makeSim()
+    place(sim, [(500, 500), (560, 500)])
+    sim.fire(1)
+    run(sim, seconds: 0.45)
+    #expect(sim.nodes[0].charge == 1)
+    run(sim, seconds: 2.5)                        // 2.55 s since the hit
+    #expect(sim.nodes[0].charge == 1)
+    run(sim, seconds: 0.1)                        // past the 2.6 s window
+    #expect(sim.nodes[0].charge == 0)
+}
+
+@Test func stateMachineFiringRefractoryResting() {
+    let sim = makeSim()
+    place(sim, [(500, 500)])
+    sim.fire(0)
+    run(sim, seconds: 0.3)
+    #expect(sim.nodes[0].state == .firing)
+    run(sim, seconds: 0.1)                        // past FIRE (0.34 s)
+    #expect(sim.nodes[0].state == .refractory)
+    run(sim, seconds: 3.0)
+    #expect(sim.nodes[0].state == .refractory)
+    run(sim, seconds: 0.2)                        // past REFRAC (3.1 s)
+    #expect(sim.nodes[0].state == .resting)
+}
+
+@Test func randomDelaysAreClampedExponential() {
+    let sim = makeSim { $0.randomDelays = true }
+    var ratios: [Double] = []
+    for _ in 0..<300 {
+        place(sim, [(500, 500), (600, 500)], width: 800, height: 800)
+        sim.fire(0)
+        ratios.append(sim.spikes[0].dur / (100.0 / 150))
     }
-    #expect(mults.allSatisfy { $0 >= 0.15 && $0 <= 4.0 })
-    #expect(Set(mults.map { ($0 * 1000).rounded() }).count > 100)  // actually random
-    #expect(mults.reduce(0, +) / Double(mults.count) < 1.3)  // exponential, not uniform
+    #expect(ratios.allSatisfy { $0 * (100.0 / 150) >= 0.05 && $0 * (100.0 / 150) <= 2.4 })
+    #expect(Set(ratios.map { ($0 * 1000).rounded() }).count > 150)   // actually random
+    let mean = ratios.reduce(0, +) / Double(ratios.count)
+    #expect(mean > 0.8 && mean < 1.2)            // Exp(1/mean): mean ratio ≈ 1
 }
 
-@Test func fireRespectsGlobalMessageCap() {
-    let sim = makeSim()
-    sim.nextAmbient = .infinity
-    let hub = testNode(0, 0)
-    let neighbour = testNode(10, 0)
-    sim.nodes = [hub, neighbour]
-    let dummyA = testNode(1000, 1000), dummyB = testNode(1001, 1000)
-    sim.msgs = (0..<260).map { _ in
-        Message(a: dummyA, b: dummyB, start: 0, dur: 1, gen: 1)
-    }
-    sim.fire(hub)
-    #expect(sim.msgs.count == 260)   // cap reached — nothing appended
-}
-
-/// Advance sim in ≤50ms slices (advance() caps dt at 50).
-func run(_ sim: PercolationSim, ms: Double) {
-    var left = ms
-    while left > 0 {
-        sim.advance(realDtMs: min(50, left))
-        left -= 50
+@Test func seedAtFiresRUnitsInOneCascade() {
+    for r in 1...3 {
+        let sim = makeSim { $0.threshold = r }
+        // Seed with three excitatory neighbours and one inhibitory one.
+        place(sim, [(500, 500), (520, 500), (500, 520), (480, 500), (500, 480)], inh: [1])
+        let cid = sim.seedAt(0)
+        let firing = sim.nodes.indices.filter { sim.nodes[$0].state == .firing }
+        #expect(firing.count == r)
+        #expect(!firing.contains(1))              // inhibitory neighbours are never co-seeds
+        #expect(firing.allSatisfy { sim.nodes[$0].cid == cid })
+        #expect(sim.openCascades == 1)
+        #expect(sim.pulses.filter { $0.big }.count == r)   // seeds get the big pulse
     }
 }
 
-@Test func stateMachineActiveToRefractoryToResting() {
+@Test func randomSeedNeedsThreeNeighbours() {
     let sim = makeSim()
-    sim.nextAmbient = .infinity
-    let n = testNode(0, 0, refrMs: 1000)
-    sim.nodes = [n]
-    sim.fire(n)
-    run(sim, ms: 700)                    // past ACTIVE_MS (600)
-    #expect(n.state == .refractory)
-    run(sim, ms: 1100)                   // past refrMs
-    #expect(n.state == .resting)
+    place(sim, [(500, 500), (520, 500), (500, 520)])   // each has two neighbours
+    sim.randomSeed()
+    #expect(sim.nodes.allSatisfy { $0.state == .resting })
+    place(sim, [(500, 500), (520, 500), (500, 520), (520, 520)])
+    sim.randomSeed()
+    #expect(sim.nodes.contains { $0.state == .firing })
 }
 
-@Test func kThresholdTwoMessagesRequiredThenCascades() {
+@Test func reachingHalfTheGraphPercolates() {
     let sim = makeSim()
-    sim.nextAmbient = .infinity
-    let target = testNode(0, 0)
-    let s1 = testNode(100, 0), s2 = testNode(0, 100)
-    sim.nodes = [target, s1, s2]
-    sim.fire(s1)                          // sends to target and s2 (both resting)
-    sim.fire(s2)                          // now active, sends to target only
-    // target receives 2 messages ~1176ms later (100px / 0.085 px/ms)
-    run(sim, ms: 600)
-    #expect(target.state == .resting && target.pot <= 1)
-    run(sim, ms: 800)
-    #expect(target.state == .active)      // K=2 reached → fired
+    place(sim, (0..<10).map { k in (100 + Double(k) * 150, 500.0) })   // isolated nodes
+    let cid = sim.seedAt(0)
+    for i in 1...3 { sim.fire(i, gen: 1, cid: cid) }
+    #expect(sim.shocks.isEmpty && sim.percolations == 0)
+    sim.fire(4, gen: 1, cid: cid)                 // 5 of 10
+    #expect(sim.shocks.count == 1 && sim.percolations == 1)
+    #expect(sim.shocks[0].x == 100)               // ring starts at the seed
+    sim.fire(5, gen: 1, cid: cid)
+    #expect(sim.shocks.count == 1)                // once per cascade
 }
 
-@Test func singleMessagePotentialDecays() {
+@Test func quietCascadesCloseAndRecordTheirShare() {
     let sim = makeSim()
-    sim.nextAmbient = .infinity
-    let target = testNode(0, 0)
-    let s = testNode(100, 0)
-    sim.nodes = [target, s]
-    sim.fire(s)
-    run(sim, ms: 1400)                    // message arrived (~1176ms)
-    #expect(target.pot == 1)
-    #expect(target.state == .resting)     // one message < K
-    run(sim, ms: 2800)                    // past POT_MS (2600)
-    #expect(target.pot == 0)              // charge leaked away
+    place(sim, (0..<10).map { k in (100 + Double(k) * 150, 500.0) })
+    let cid = sim.seedAt(0)
+    for i in 1...3 { sim.fire(i, gen: 1, cid: cid) }
+    sim.fire(9)                                   // a lone fizzle in its own cascade
+    run(sim, seconds: 1.5)
+    #expect(sim.openCascades == 0)
+    #expect(sim.lastShare == 0.4)                 // 4 of 10; the fizzle isn't recorded
+    #expect(sim.bestShare == 0.4)
 }
 
-@Test func speedMultiplierScalesSimTime() {
+@Test func speedMultiplierAndDtCap() {
     let sim = makeSim { $0.speed = 2.0 }
-    sim.nextAmbient = .infinity
-    sim.nodes = [testNode(0, 0)]
-    sim.advance(realDtMs: 10)
-    #expect(sim.now == 20)
-    sim.advance(realDtMs: 100)            // capped at 50 real ms → 100 sim ms
-    #expect(sim.now == 120)
+    place(sim, [(500, 500)])
+    sim.advance(realDt: 0.01)
+    #expect(abs(sim.clock - 0.02) < 1e-12)
+    sim.advance(realDt: 0.5)                      // capped at 50 ms real → 0.1 s sim
+    #expect(abs(sim.clock - 0.12) < 1e-12)
 }
 
-@Test func seedWaveFiresTwoAdjacentNodesAtFullDepth() {
+@Test func ambientWavesSeedShortlyAfterStart() {
+    let sim = makeSim { $0.ambientWaves = true }
+    sim.reset(width: 1100, height: 1000)
+    run(sim, seconds: 0.6)
+    #expect(sim.nodes.allSatisfy { $0.state == .resting })
+    run(sim, seconds: 0.2)                        // first seed at 0.7 s
+    #expect(sim.nodes.contains { $0.state == .firing })
+    #expect(sim.ambient >= 0.65 * 3.5 - 0.2 && sim.ambient <= 1.35 * 3.5)
+}
+
+@Test func readoutHistorySamplesTheActiveShare() {
     let sim = makeSim()
-    sim.nextAmbient = .infinity
-    // A cluster: whichever seed is picked, its nearest rested neighbour is in range.
-    sim.nodes = [testNode(0, 0), testNode(30, 0), testNode(0, 30), testNode(30, 30)]
-    sim.seedWave()
-    #expect(sim.nodes.filter { $0.state == .active }.count == 2)
-    // Full cascade depth: seeds fire at gen 0, so their messages carry gen 1.
-    #expect(sim.msgs.allSatisfy { $0.gen == 1 })
-    #expect(!sim.msgs.isEmpty)
+    place(sim, (0..<4).map { k in (100 + Double(k) * 300, 500.0) })
+    sim.fire(0)
+    run(sim, seconds: 0.11)
+    let latest = sim.history[(sim.historyHead + PercolationSim.historyLength - 1) % PercolationSim.historyLength]
+    #expect(latest == 0.25)
 }
 
-@Test func displayScaleKeepsVisualDensityConstant() {
-    let sim = makeSim { $0.displayScale = 2.0 }
-    sim.reset(width: 2000, height: 1800)          // 4× the area of 1000×900...
-    #expect(sim.nodes.count == 200)               // ...but same count as scale-1 1000×900
-    #expect(sim.nodes.allSatisfy { $0.r >= 2.2 && $0.r <= 4.8 })
-    #expect(sim.config.scaledLinkDist == 300)
+/// The blog keeps the model near a sharp threshold on purpose: at r = 2
+/// with inhibition, about half of all cascades percolate. Fast-forward
+/// isolated cascades on fresh graphs and check the port sits there too.
+struct CascadeStats { let rate: Double; let medianShare: Double }
 
-    // Messages reach the scaled link distance.
-    sim.nextAmbient = .infinity
-    let a = testNode(0, 0), b = testNode(250, 0)  // beyond 150, within 300
-    sim.nodes = [a, b]
-    sim.fire(a)
-    #expect(sim.msgs.count == 1)
+func cascadeStats(threshold: Int, trials: Int, width: Double = 1250, height: Double = 800) -> CascadeStats {
+    var percolated = 0
+    var shares: [Double] = []
+    for trial in 0..<trials {
+        let sim = makeSim(seed: UInt64(1000 + trial)) { $0.threshold = threshold }
+        sim.reset(width: width, height: height)
+        sim.randomSeed()
+        var t = 0.0
+        while (sim.openCascades > 0 || !sim.spikes.isEmpty) && t < 40 {
+            sim.advance(realDt: 0.05)
+            t += 0.05
+        }
+        if sim.percolations > 0 { percolated += 1 }
+        shares.append(sim.lastShare ?? 0)
+    }
+    shares.sort()
+    return CascadeStats(rate: Double(percolated) / Double(trials), medianShare: shares[shares.count / 2])
 }
 
-@Test func messageDurationIsInvariantUnderDisplayScale() {
-    let sim1 = makeSim()
-    sim1.nextAmbient = .infinity
-    let a1 = testNode(0, 0), b1 = testNode(100, 0)
-    sim1.nodes = [a1, b1]
-    sim1.fire(a1)
-
-    let sim2 = makeSim { $0.displayScale = 2.0 }
-    sim2.nextAmbient = .infinity
-    let a2 = testNode(0, 0), b2 = testNode(200, 0)   // same relative position at 2× scale
-    sim2.nodes = [a2, b2]
-    sim2.fire(a2)
-
-    #expect(!sim1.msgs.isEmpty && !sim2.msgs.isEmpty)
-    guard let m1 = sim1.msgs.first, let m2 = sim2.msgs.first else { return }
-    #expect(abs(m1.dur - m2.dur) < 0.001)
+@Test func thresholdTwoSitsNearThePercolationThreshold() {
+    let s2 = cascadeStats(threshold: 2, trials: 60)
+    print("r=2: percolation rate \(s2.rate), median share \(s2.medianShare)")
+    #expect(s2.rate > 0.2 && s2.rate < 0.8)
 }
 
-@Test func ambientSeedingHappensDuringAdvance() {
-    let sim = makeSim()                   // nextAmbient starts at 0
-    sim.reset(width: 1000, height: 900)
-    sim.advance(realDtMs: 16.7)           // first step seeds immediately
-    #expect(sim.nodes.contains { $0.state == .active })
-    #expect(sim.nextAmbient > sim.now)    // rescheduled within 0.65–1.35 × mean
-    let mean = sim.config.waveMeanSeconds * 1000
-    #expect(sim.nextAmbient - sim.now <= 1.35 * mean + 1)
+@Test func thresholdOrdersCascadeSize() {
+    let s1 = cascadeStats(threshold: 1, trials: 20)
+    let s3 = cascadeStats(threshold: 3, trials: 20)
+    print("r=1: rate \(s1.rate); r=3: rate \(s3.rate), median share \(s3.medianShare)")
+    #expect(s1.rate > 0.8)                        // r = 1 floods
+    #expect(s3.rate < 0.2)                        // r = 3 mostly fizzles
 }

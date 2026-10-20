@@ -1,37 +1,31 @@
 /// Simulation parameters. The first block is user-configurable via the
-/// screensaver's Options sheet; the second block are the blog's constants
-/// (GraphField.astro), kept fixed.
+/// screensaver's Options sheet; the second block are the blog hero's model
+/// constants (PercolationField.astro), in its units: CSS px and seconds.
+/// The simulation runs in those units on a virtual field; the view scales
+/// the field to the screen, so the dynamics never depend on display size.
 public struct SimConfig: Sendable {
     // User-configurable
-    public var pixelsPerNode: Double = 4500      // screen area per node (px²)
-    public var waveMeanSeconds: Double = 3.5     // mean gap between ambient waves
+    public var threshold: Int = 2                // r: net hits needed to fire
+    public var inhibition: Bool = true           // inhibitory units take part
+    public var randomDelays: Bool = false        // transit time ~ Exp(1/mean)
+    public var ambientWaves: Bool = true         // seed cascades unattended
+    public var waveMeanSeconds: Double = 3.5     // mean gap between ambient seeds
     public var speed: Double = 1.0               // global time multiplier
-    public var refractoryMeanMs: Double = 3400   // per-node jitter ±20% applied at seed
-    public var messageSpeedMode: MessageSpeedMode = .constant
-
-    /// Display scale: multiplies link distance and node radii, and divides
-    /// node density (area per node × scale²), so the field keeps constant
-    /// visual density and constant edge count on large displays. Set by the
-    /// view from the screen size; 1.0 matches the blog's hero dimensions.
-    public var displayScale: Double = 1.0
+    public var refractory: Double = 3.1          // s, pause after firing
 
     // Blog constants
-    public var linkDist: Double = 150            // px — edge visibility + message reach
-    public var drift: Double = 0.24              // px/frame @60fps baseline drift
-    public var msgSpeed: Double = 0.085          // px/ms message travel speed
-    public var activeMs: Double = 600            // glow duration
-    public var k: Int = 2                        // bootstrap percolation threshold
-    public var potMs: Double = 2600              // collected potential lifetime
-    public var fanout: Int = 4                   // messages per activation
-    public var maxGen: Int = 6                   // cascade depth cap
-
-    public var scaledLinkDist: Double { linkDist * displayScale }
-    public var scaledMsgSpeed: Double { msgSpeed * displayScale }
+    public var fireDuration: Double = 0.34       // s in the firing state
+    public var decay: Double = 2.6               // s partial charge lingers
+    public var msgSpeed: Double = 150            // px/s spike speed
+    public var inhibFraction: Double = 0.12      // share of inhibitory units
+    public var inhibWeight: Double = 0.5         // weight of one inhibitory hit
+    public var radius: Double = 132              // px, edge existence radius
+    public var areaPerNode: Double = 11000 / 1.8 // px² per node (blog DENSITY)
+    public var relink: Double = 0.55             // s between edge rebuilds
+    public var fanout: Int = 8                   // spikes an excitatory unit sends
+    public var fanoutInhib: Int = 4              // …and an inhibitory one
+    public var trailLife: Double = 1.5           // s a landed spike's trail lingers
+    public var percolationShare: Double = 0.5    // cascade share that percolates
 
     public init() {}
-}
-
-public enum MessageSpeedMode: String, CaseIterable, Sendable {
-    case constant
-    case random   // travel time × Exponential(1), clamped to [0.15, 4]
 }

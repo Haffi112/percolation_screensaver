@@ -2,8 +2,10 @@ import AppKit
 import PercolationCore
 
 /// Programmatic Options sheet. Slider mappings:
-///   density:  0 (sparse, 9000 px²/node) … 1 (dense, 2200 px²/node)
+///   density:  0 (sparse, 9000 pt²/node) … 1 (dense, 2200 pt²/node)
 ///   waves:    0 (calm, mean 10s) … 1 (lively, mean 2s)
+/// The model switches mirror the blog's panel (threshold, inhibition,
+/// random delays).
 final class ConfigSheetController: NSObject {
     let window: NSPanel
 
@@ -14,12 +16,20 @@ final class ConfigSheetController: NSObject {
                                       target: nil, action: nil)
     private let speedSlider = NSSlider(value: 1, minValue: 0.25, maxValue: 2,
                                        target: nil, action: nil)
-    private let refractorySlider = NSSlider(value: 3.4, minValue: 1, maxValue: 10,
-                                            target: nil, action: nil)
-    private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let recoverySlider = NSSlider(value: 3.1, minValue: 1, maxValue: 10,
+                                          target: nil, action: nil)
+    private let thresholdControl = NSSegmentedControl(labels: ["r = 1", "r = 2", "r = 3"],
+                                                      trackingMode: .selectOne,
+                                                      target: nil, action: nil)
+    private let inhibitionBox = NSButton(checkboxWithTitle: "Inhibition (slate squares cancel half a hit)",
+                                         target: nil, action: nil)
+    private let delaysBox = NSButton(checkboxWithTitle: "Random delays (exponential transit times)",
+                                     target: nil, action: nil)
+    private let readoutBox = NSButton(checkboxWithTitle: "Show the readout",
+                                      target: nil, action: nil)
 
     override init() {
-        window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+        window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
                          styleMask: [.titled], backing: .buffered, defer: true)
         // Hosts (System Settings, third-party apps) may close() the sheet;
         // without this the panel would be over-released on a second Options click.
@@ -27,18 +37,24 @@ final class ConfigSheetController: NSObject {
         super.init()
 
         themePopup.addItems(withTitles: Themes.all.map(\.name))
-        modePopup.addItems(withTitles: ["Constant", "Random (exponential)"])
+        let model = NSStackView(views: [inhibitionBox, delaysBox])
+        model.orientation = .vertical
+        model.alignment = .leading
+        model.spacing = 6
 
         let grid = NSGridView(views: [
             [label("Theme"), themePopup],
             [label("Density (sparse → dense)"), densitySlider],
             [label("Waves (calm → lively)"), waveSlider],
             [label("Speed (0.25× → 2×)"), speedSlider],
-            [label("Recovery time (1–10 s)"), refractorySlider],
-            [label("Message speed"), modePopup],
+            [label("Recovery time (1–10 s)"), recoverySlider],
+            [label("Threshold"), thresholdControl],
+            [label("Model"), model],
+            [label("Readout"), readoutBox],
         ])
         grid.rowSpacing = 12
         grid.column(at: 0).xPlacement = .trailing
+        grid.row(at: 6).rowAlignment = .firstBaseline
 
         let ok = NSButton(title: "OK", target: self, action: #selector(okPressed))
         ok.keyEquivalent = "\r"
@@ -52,7 +68,7 @@ final class ConfigSheetController: NSObject {
         stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
 
-        for slider in [densitySlider, waveSlider, speedSlider, refractorySlider] {
+        for slider in [densitySlider, waveSlider, speedSlider, recoverySlider] {
             slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
         }
         window.contentView = stack
@@ -70,8 +86,11 @@ final class ConfigSheetController: NSObject {
         densitySlider.doubleValue = (9000 - s.pixelsPerNode) / (9000 - 2200)
         waveSlider.doubleValue = (10 - s.waveMeanSeconds) / 8
         speedSlider.doubleValue = s.speed
-        refractorySlider.doubleValue = s.refractoryMeanSeconds
-        modePopup.selectItem(at: s.messageSpeedMode == .constant ? 0 : 1)
+        recoverySlider.doubleValue = s.recoverySeconds
+        thresholdControl.selectedSegment = s.threshold - 1
+        inhibitionBox.state = s.inhibition ? .on : .off
+        delaysBox.state = s.randomDelays ? .on : .off
+        readoutBox.state = s.showReadout ? .on : .off
     }
 
     @objc private func okPressed() {
@@ -80,8 +99,11 @@ final class ConfigSheetController: NSObject {
         s.pixelsPerNode = 9000 - densitySlider.doubleValue * (9000 - 2200)
         s.waveMeanSeconds = 10 - waveSlider.doubleValue * 8
         s.speed = speedSlider.doubleValue
-        s.refractoryMeanSeconds = refractorySlider.doubleValue
-        s.messageSpeedMode = modePopup.indexOfSelectedItem == 1 ? .random : .constant
+        s.recoverySeconds = recoverySlider.doubleValue
+        s.threshold = max(0, thresholdControl.selectedSegment) + 1
+        s.inhibition = inhibitionBox.state == .on
+        s.randomDelays = delaysBox.state == .on
+        s.showReadout = readoutBox.state == .on
         s.save()
         dismiss()
     }
